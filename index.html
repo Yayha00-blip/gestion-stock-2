@@ -309,6 +309,8 @@ const ICONS = {
   menu: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M3 6h18M3 12h18M3 18h18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
   upload: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none"><path d="M12 16V4m0 0 4 4m-4-4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   building: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none"><path d="M4 21V6l8-3 8 3v15" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M9 21v-5h6v5M9 10h.01M15 10h.01M9 14h.01M15 14h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
+  pen: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none"><path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M13 5.5 18.5 11" stroke="currentColor" stroke-width="1.8"/></svg>`,
+  check: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="m5 13 4.5 4.5L19 8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
 };
 
 function logoSVG(compact){
@@ -342,6 +344,7 @@ const state = {
   view: 'dashboard',
   stockFilter: { q:'', category:'ALL' },
   cart: [], // working lines for entree/sortie forms: {itemId, qty}
+  draft: null, // in-progress bon de sortie draft: {editId, date, party, motif, operator, recipientName, cart:[{itemId,qty}]}
   meta: { site: 'MAGASIN DGPC (KÉNITRA)', region: 'COMMANDEMENT RÉGIONAL RABAT-SALÉ-KÉNITRA', province: 'COMMANDEMENT PROVINCIAL KÉNITRA' },
 };
 
@@ -409,7 +412,8 @@ const NAV = [
   ]},
   { group: 'Mouvements', items: [
     { id:'entree', label:'Entrée (Réception)', icon:'in' },
-    { id:'sortie', label:'Sortie (Bon de sortie)', icon:'out' },
+    { id:'sortie', label:'Sortie directe', icon:'out' },
+    { id:'redaction', label:'Rédiger un bon (signature)', icon:'pen' },
     { id:'historique', label:'Historique des bons', icon:'history' },
   ]},
   { group: 'Données', items: [
@@ -475,8 +479,8 @@ function render(){
 function pageTitle(){
   return ({
     dashboard:'Tableau de bord', stock:'Fiche de stock', addarticle:'Ajouter un article',
-    entree:'Entrée en stock', sortie:'Sortie de stock', historique:'Historique des bons',
-    importexport:'Import / Export Excel',
+    entree:'Entrée en stock', sortie:'Sortie directe', redaction:'Rédiger un bon de sortie',
+    historique:'Historique des bons', importexport:'Import / Export Excel',
   })[state.view];
 }
 function pageSub(){
@@ -485,7 +489,8 @@ function pageSub(){
     stock:'Consultez, modifiez et suivez tous les articles du magasin',
     addarticle:'Enregistrer un nouvel article dans le stock',
     entree:'Enregistrer une réception de matériel',
-    sortie:'Émettre un bon de sortie avec date et destinataire',
+    sortie:'Émet le bon et décompte le stock immédiatement',
+    redaction:'Préparez un bon de sortie à faire signer avant de décompter le stock',
     historique:'Tous les bons d\'entrée et de sortie émis',
     importexport:'Sauvegarder ou recharger les données du magasin',
   })[state.view];
@@ -495,7 +500,7 @@ function renderContent(){
   const c = document.getElementById('content');
   const map = {
     dashboard: viewDashboard, stock: viewStock, addarticle: viewAddArticle,
-    entree: viewEntree, sortie: viewSortie, historique: viewHistorique,
+    entree: viewEntree, sortie: viewSortie, redaction: viewRedaction, historique: viewHistorique,
     importexport: viewImportExport,
   };
   c.innerHTML = map[state.view]();
@@ -654,661 +659,6 @@ function renderDashboardCharts(){
 
 function escapeHtml(s){
   return String(s??'').replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
-}
-
-/* ============================================================
-   FICHE DE STOCK
-   ============================================================ */
-function viewStock(){
-  const cats = ['ALL', ...categories()];
-  return `
-    <div class="toolbar">
-      <div class="search-box">
-        ${ICONS.search}
-        <input id="stockSearch" type="text" placeholder="Rechercher un article, une société..." value="${escapeHtml(state.stockFilter.q)}">
-      </div>
-      <select id="stockCatFilter" class="btn" style="padding:9px 12px;">
-        ${cats.map(c=>`<option value="${escapeHtml(c)}" ${state.stockFilter.category===c?'selected':''}>${c==='ALL'?'Toutes les catégories':escapeHtml(c)}</option>`).join('')}
-      </select>
-      <div style="flex:1"></div>
-      <button class="btn" id="exportQuickBtn">${ICONS.excel} Exporter Excel</button>
-      <button class="btn btn-primary" id="goAddArticle">${ICONS.add} Ajouter un article</button>
-    </div>
-    <div class="card">
-      <div class="table-wrap">
-        ${renderStockTable()}
-      </div>
-    </div>
-  `;
-}
-
-function filteredItems(){
-  const q = state.stockFilter.q.trim().toLowerCase();
-  const cat = state.stockFilter.category;
-  return state.items.filter(i => {
-    if(cat!=='ALL' && i.category!==cat) return false;
-    if(!q) return true;
-    return (i.designation+' '+i.societe+' '+i.category+' '+i.id).toLowerCase().includes(q);
-  });
-}
-
-function renderStockTable(){
-  const items = filteredItems();
-  if(items.length===0){
-    return `<div class="empty"><div class="t">Aucun article trouvé</div><div class="small">Essayez une autre recherche ou ajoutez un nouvel article.</div></div>`;
-  }
-  // group by category, preserving category order
-  const cats = categories().filter(c => items.some(i=>i.category===c));
-  let rows = '';
-  cats.forEach(cat=>{
-    const list = items.filter(i=>i.category===cat);
-    const totalR = list.reduce((s,i)=>s+restante(i),0);
-    rows += `<tr class="cat-row"><td colspan="9">${escapeHtml(cat)}<span class="cat-count">${list.length} article(s) · reste ${fmtNum(totalR)}</span></td></tr>`;
-    list.forEach(i=>{
-      rows += `
-        <tr data-id="${i.id}">
-          <td class="mono">${i.id}</td>
-          <td style="min-width:220px;">${escapeHtml(i.designation)}</td>
-          <td>${escapeHtml(i.unite)}</td>
-          <td class="num mono">${fmtNum(i.qteRecept)}</td>
-          <td class="num mono">${fmtNum(i.qteEnvoyee)}</td>
-          <td class="num mono" style="font-weight:700;">${fmtNum(restante(i))}</td>
-          <td>${statusPill(i)}</td>
-          <td style="max-width:150px;" class="small text-muted">${escapeHtml(i.societe)||'—'}</td>
-          <td>
-            <div style="display:flex;gap:6px;">
-              <button class="btn btn-sm btn-icon" data-edit="${i.id}" title="Modifier">${ICONS.edit}</button>
-              <button class="btn btn-sm btn-icon" data-obs="${i.id}" title="Observations">${ICONS.history}</button>
-              <button class="btn btn-sm btn-icon btn-danger" data-del="${i.id}" title="Supprimer">${ICONS.trash}</button>
-            </div>
-          </td>
-        </tr>`;
-    });
-  });
-  return `
-    <table>
-      <thead><tr>
-        <th>N°</th><th>Désignation</th><th>Unité</th><th class="num">Reçu</th><th class="num">Sorti</th><th class="num">Restant</th><th>Statut</th><th>Société</th><th>Actions</th>
-      </tr></thead>
-      <tbody>${rows}</tbody>
-    </table>
-  `;
-}
-
-function editArticleModal(id){
-  const it = state.items.find(x=>x.id===id);
-  if(!it) return;
-  openModal(`
-    <div class="modal-head"><h3>Modifier l'article</h3><button class="close-x" onclick="closeModal()">${ICONS.close}</button></div>
-    <div class="modal-body">
-      <div class="form-grid">
-        <div class="field full"><label>Désignation</label><input id="ed-desig" value="${escapeHtml(it.designation)}"></div>
-        <div class="field"><label>Catégorie</label>
-          <input id="ed-cat" list="catlist" value="${escapeHtml(it.category)}">
-          <datalist id="catlist">${categories().map(c=>`<option value="${escapeHtml(c)}">`).join('')}</datalist>
-        </div>
-        <div class="field"><label>Unité</label><input id="ed-unite" value="${escapeHtml(it.unite)}"></div>
-        <div class="field"><label>Qté reçue (cumul)</label><input id="ed-recept" type="number" min="0" step="any" value="${it.qteRecept}"></div>
-        <div class="field"><label>Qté sortie (cumul)</label><input id="ed-env" type="number" min="0" step="any" value="${it.qteEnvoyee}"></div>
-        <div class="field full"><label>Société / Fournisseur</label><input id="ed-societe" value="${escapeHtml(it.societe)}"></div>
-        <div class="field full"><label>Observations</label><textarea id="ed-obs" rows="4">${escapeHtml(it.observation)}</textarea></div>
-      </div>
-    </div>
-    <div class="modal-foot">
-      <button class="btn" onclick="closeModal()">Annuler</button>
-      <button class="btn btn-primary" onclick="saveArticleEdit(${id})">Enregistrer</button>
-    </div>
-  `);
-}
-
-function saveArticleEdit(id){
-  const it = state.items.find(x=>x.id===id);
-  if(!it) return;
-  it.designation = document.getElementById('ed-desig').value.trim() || it.designation;
-  it.category = document.getElementById('ed-cat').value.trim() || it.category;
-  it.unite = document.getElementById('ed-unite').value.trim() || 'U';
-  it.qteRecept = Number(document.getElementById('ed-recept').value)||0;
-  it.qteEnvoyee = Number(document.getElementById('ed-env').value)||0;
-  it.societe = document.getElementById('ed-societe').value.trim();
-  it.observation = document.getElementById('ed-obs').value.trim();
-  closeModal();
-  toast('Article mis à jour', 'ok');
-  renderContent();
-}
-
-function obsModal(id){
-  const it = state.items.find(x=>x.id===id);
-  if(!it) return;
-  openModal(`
-    <div class="modal-head"><h3>Historique / Observations — ${escapeHtml(it.designation)}</h3><button class="close-x" onclick="closeModal()">${ICONS.close}</button></div>
-    <div class="modal-body">
-      <div class="small text-muted" style="margin-bottom:10px;">Notes importées depuis la fiche de stock d'origine (répartitions antérieures par région/unité).</div>
-      <div style="white-space:pre-wrap;font-size:13px;line-height:1.6;background:var(--bg);padding:14px;border-radius:8px;max-height:320px;overflow-y:auto;">${escapeHtml(it.observation) || 'Aucune observation.'}</div>
-    </div>
-    <div class="modal-foot"><button class="btn btn-primary" onclick="closeModal()">Fermer</button></div>
-  `);
-}
-
-function deleteArticle(id){
-  const it = state.items.find(x=>x.id===id);
-  if(!it) return;
-  openModal(`
-    <div class="modal-head"><h3>Supprimer l'article ?</h3><button class="close-x" onclick="closeModal()">${ICONS.close}</button></div>
-    <div class="modal-body">
-      <p>Vous êtes sur le point de supprimer <strong>${escapeHtml(it.designation)}</strong> (N° ${it.id}) du magasin. Cette action est irréversible.</p>
-    </div>
-    <div class="modal-foot">
-      <button class="btn" onclick="closeModal()">Annuler</button>
-      <button class="btn btn-danger" onclick="confirmDeleteArticle(${id})">Supprimer</button>
-    </div>
-  `);
-}
-function confirmDeleteArticle(id){
-  state.items = state.items.filter(x=>x.id!==id);
-  closeModal();
-  toast('Article supprimé', 'ok');
-  renderContent();
-}
-
-/* ============================================================
-   AJOUTER UN ARTICLE
-   ============================================================ */
-function viewAddArticle(){
-  const cats = categories();
-  return `
-    <div class="card" style="max-width:760px;">
-      <div class="card-head"><div><h3>${ICONS.add} Nouvel article</h3><div class="desc">Il sera ajouté à la fiche de stock avec le numéro ${nextItemId()}</div></div></div>
-      <div class="card-pad">
-        <div class="form-grid">
-          <div class="field full">
-            <label>Désignation du matériel *</label>
-            <input id="na-desig" placeholder="Ex : CLIMATISEUR SPLIT 12000 BTU">
-          </div>
-          <div class="field">
-            <label>Catégorie *</label>
-            <input id="na-cat" list="catlist2" placeholder="Ex : CLIMATISEUR">
-            <datalist id="catlist2">${cats.map(c=>`<option value="${escapeHtml(c)}">`).join('')}</datalist>
-            <div class="hint">Choisissez une catégorie existante ou tapez-en une nouvelle</div>
-          </div>
-          <div class="field">
-            <label>Unité *</label>
-            <input id="na-unite" placeholder="U, KG, M, L..." value="U">
-          </div>
-          <div class="field">
-            <label>Quantité reçue initiale</label>
-            <input id="na-recept" type="number" min="0" step="any" value="0">
-          </div>
-          <div class="field">
-            <label>Quantité déjà sortie</label>
-            <input id="na-env" type="number" min="0" step="any" value="0">
-          </div>
-          <div class="field full">
-            <label>Société / Fournisseur</label>
-            <input id="na-societe" placeholder="Ex : NOHATEC SARL">
-          </div>
-          <div class="field full">
-            <label>Observations <span class="hint">(optionnel)</span></label>
-            <textarea id="na-obs" rows="3" placeholder="Notes diverses..."></textarea>
-          </div>
-        </div>
-      </div>
-      <div class="modal-foot" style="border-top:1px solid var(--line);">
-        <button class="btn" id="na-reset">Réinitialiser</button>
-        <button class="btn btn-primary" id="na-submit">${ICONS.add} Ajouter au stock</button>
-      </div>
-    </div>
-  `;
-}
-
-function submitAddArticle(){
-  const desig = document.getElementById('na-desig').value.trim();
-  const cat = document.getElementById('na-cat').value.trim();
-  const unite = document.getElementById('na-unite').value.trim() || 'U';
-  if(!desig || !cat){
-    toast('Désignation et catégorie sont obligatoires', 'err');
-    return;
-  }
-  const item = {
-    id: nextItemId(),
-    category: cat,
-    designation: desig,
-    unite,
-    qteRecept: Number(document.getElementById('na-recept').value)||0,
-    qteEnvoyee: Number(document.getElementById('na-env').value)||0,
-    societe: document.getElementById('na-societe').value.trim(),
-    observation: document.getElementById('na-obs').value.trim(),
-  };
-  state.items.push(item);
-  toast(`Article "${desig}" ajouté (N° ${item.id})`, 'ok');
-  setView('stock');
-}
-
-/* ============================================================
-   ENTRÉE / SORTIE (formulaire panier multi-lignes) — commun
-   ============================================================ */
-function movementForm(type){
-  const isSortie = type === 'SORTIE';
-  const items = [...state.items].sort((a,b)=>a.designation.localeCompare(b.designation));
-  return `
-    <div class="two-col">
-      <div class="stack">
-        <div class="card">
-          <div class="card-head"><div><h3>${isSortie?ICONS.out:ICONS.in} Informations du bon</h3><div class="desc">${isSortie? "N° du bon généré automatiquement à l'enregistrement":"N° du bon d'entrée généré automatiquement"}</div></div></div>
-          <div class="card-pad">
-            <div class="form-grid">
-              <div class="field"><label>Date ${isSortie?'de sortie':"d'entrée"} *</label><input id="mv-date" type="date" value="${todayISO()}"></div>
-              <div class="field"><label>${isSortie? 'Destinataire / Unité *':'Fournisseur / Société *'}</label><input id="mv-party" placeholder="${isSortie? 'Ex : RÉGION FÈS-MEKNÈS' : 'Ex : NOHATEC SARL'}"></div>
-              <div class="field full"><label>${isSortie? 'Motif / Référence (message, ordre...)':'Référence (bon de livraison, marché...)'}</label><input id="mv-motif" placeholder="Ex : Réf. MSG 706 du 30/01/2025"></div>
-              <div class="field full"><label>Responsable / Signataire</label><input id="mv-operator" placeholder="Nom et grade"></div>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head"><div><h3>Ajouter une ligne</h3><div class="desc">Sélectionnez un article et une quantité</div></div></div>
-          <div class="card-pad">
-            <div class="form-grid">
-              <div class="field full">
-                <label>Article</label>
-                <select id="mv-item">
-                  ${items.map(i=>`<option value="${i.id}">${escapeHtml(i.designation)} — reste ${fmtNum(restante(i))} ${escapeHtml(i.unite)}</option>`).join('')}
-                </select>
-              </div>
-              <div class="field"><label>Quantité</label><input id="mv-qty" type="number" min="0.01" step="any" value="1"></div>
-              <div class="field" style="justify-content:flex-end;"><button class="btn btn-navy" id="mv-add-line" style="width:100%;">${ICONS.add} Ajouter la ligne</button></div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><div><h3>Lignes du bon</h3><div class="desc">${state.cart.length} ligne(s)</div></div></div>
-        <div class="table-wrap">
-          ${cartTable(isSortie)}
-        </div>
-        <div class="card-pad" style="border-top:1px solid var(--line);">
-          <button class="btn btn-primary" id="mv-submit" style="width:100%;justify-content:center;" ${state.cart.length===0?'disabled':''}>
-            ${isSortie?ICONS.out:ICONS.in} ${isSortie? 'Valider et émettre le bon de sortie':"Valider l'entrée en stock"}
-          </button>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function cartTable(isSortie){
-  if(state.cart.length===0){
-    return `<div class="empty"><div class="t">Aucune ligne</div><div class="small">Ajoutez au moins un article ci-contre.</div></div>`;
-  }
-  return `
-    <table>
-      <thead><tr><th>Article</th><th class="num">Qté</th>${isSortie?'<th class="num">Restant après</th>':''}<th></th></tr></thead>
-      <tbody>
-        ${state.cart.map((l,idx)=>{
-          const it = state.items.find(i=>i.id===l.itemId);
-          const after = isSortie ? restante(it) - l.qty : null;
-          return `<tr>
-            <td>${escapeHtml(it.designation)}</td>
-            <td class="num mono">${fmtNum(l.qty)} ${escapeHtml(it.unite)}</td>
-            ${isSortie?`<td class="num mono" style="color:${after<0?'var(--red-600)':'inherit'}">${fmtNum(after)}</td>`:''}
-            <td><button class="btn btn-sm btn-icon btn-danger" data-cart-del="${idx}">${ICONS.trash}</button></td>
-          </tr>`;
-        }).join('')}
-      </tbody>
-    </table>
-  `;
-}
-
-function viewEntree(){ return movementForm('ENTREE'); }
-function viewSortie(){ return movementForm('SORTIE'); }
-
-function addCartLine(){
-  const itemId = Number(document.getElementById('mv-item').value);
-  const qty = Number(document.getElementById('mv-qty').value);
-  if(!itemId || !qty || qty<=0){ toast('Choisissez un article et une quantité valide', 'err'); return; }
-  const existing = state.cart.find(l=>l.itemId===itemId);
-  if(existing) existing.qty += qty; else state.cart.push({ itemId, qty });
-  renderContent();
-}
-
-function submitMovement(type){
-  const isSortie = type==='SORTIE';
-  const date = document.getElementById('mv-date').value || todayISO();
-  const party = document.getElementById('mv-party').value.trim();
-  const motif = document.getElementById('mv-motif').value.trim();
-  const operator = document.getElementById('mv-operator').value.trim();
-  if(state.cart.length===0){ toast('Ajoutez au moins une ligne', 'err'); return; }
-  if(!party){ toast(isSortie? 'Le destinataire est obligatoire' : 'Le fournisseur est obligatoire', 'err'); return; }
-
-  if(isSortie){
-    const insufficient = state.cart.filter(l=>{
-      const it = state.items.find(i=>i.id===l.itemId);
-      return restante(it) - l.qty < 0;
-    });
-    if(insufficient.length){
-      toast('Quantité insuffisante en stock pour au moins un article', 'err');
-      return;
-    }
-  }
-
-  const doc = {
-    id: Date.now(),
-    type, number: docNumber(type), date, party, motif, operator,
-    lines: state.cart.map(l=>{
-      const it = state.items.find(i=>i.id===l.itemId);
-      return { itemId: l.itemId, qty: l.qty, designation: it.designation, unite: it.unite };
-    }),
-    createdAt: new Date().toISOString(),
-  };
-  doc.lines.forEach(l=>{
-    const it = state.items.find(i=>i.id===l.itemId);
-    if(isSortie) it.qteEnvoyee += l.qty; else it.qteRecept += l.qty;
-  });
-  state.documents.push(doc);
-  state.cart = [];
-  toast(`Bon ${doc.number} enregistré`, 'ok');
-  printDocument(doc.id);
-  setView('historique');
-}
-
-/* ============================================================
-   HISTORIQUE DES BONS
-   ============================================================ */
-function viewHistorique(){
-  const docs = [...state.documents].sort((a,b)=>new Date(b.date)-new Date(a.date) || b.id-a.id);
-  return `
-    <div class="toolbar">
-      <select id="hist-filter" class="btn" style="padding:9px 12px;">
-        <option value="ALL">Tous les bons</option>
-        <option value="SORTIE">Bons de sortie</option>
-        <option value="ENTREE">Bons d'entrée</option>
-      </select>
-      <div style="flex:1"></div>
-      <span class="chip">${docs.length} bon(s) au total</span>
-    </div>
-    <div class="card">
-      <div class="table-wrap" id="hist-table">${historyTable(docs)}</div>
-    </div>
-  `;
-}
-
-function historyTable(docs){
-  if(docs.length===0){
-    return `<div class="empty"><div class="t">Aucun bon émis</div><div class="small">Les bons d'entrée et de sortie créés dans cette session apparaîtront ici, avec possibilité d'impression.</div></div>`;
-  }
-  return `
-    <table>
-      <thead><tr><th>N° Bon</th><th>Type</th><th>Date</th><th>Partie</th><th>Motif / Réf.</th><th class="num">Lignes</th><th></th></tr></thead>
-      <tbody>
-        ${docs.map(d=>`
-          <tr>
-            <td class="mono">${d.number}</td>
-            <td>${d.type==='SORTIE'?'<span class="pill pill-low">Sortie</span>':'<span class="pill pill-ok">Entrée</span>'}</td>
-            <td>${fmtDate(d.date)}</td>
-            <td>${escapeHtml(d.party||'—')}</td>
-            <td class="small text-muted">${escapeHtml(d.motif||'—')}</td>
-            <td class="num">${d.lines.length}</td>
-            <td><button class="btn btn-sm" data-print="${d.id}">${ICONS.print} Imprimer</button></td>
-          </tr>
-        `).join('')}
-      </tbody>
-    </table>
-  `;
-}
-
-function filterHistory(type){
-  const docs = [...state.documents]
-    .filter(d=> type==='ALL' ? true : d.type===type)
-    .sort((a,b)=>new Date(b.date)-new Date(a.date) || b.id-a.id);
-  document.getElementById('hist-table').innerHTML = historyTable(docs);
-  wireHistoryPrintButtons();
-}
-function wireHistoryPrintButtons(){
-  document.querySelectorAll('[data-print]').forEach(b=>{
-    b.addEventListener('click', ()=>printDocument(Number(b.dataset.print)));
-  });
-}
-
-/* ============================================================
-   IMPRESSION DU BON
-   ============================================================ */
-function printDocument(docId){
-  const d = state.documents.find(x=>x.id===docId);
-  if(!d) return;
-  const isSortie = d.type==='SORTIE';
-  const totalQty = d.lines.reduce((s,l)=>s+l.qty,0);
-  const html = `
-    <div style="font-family:'Inter',sans-serif;color:#111;max-width:760px;margin:0 auto;">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #152a4a;padding-bottom:14px;margin-bottom:18px;">
-        <div style="display:flex;gap:12px;align-items:center;">
-          ${logoSVG()}
-          <div>
-            <div style="font-weight:800;font-size:17px;letter-spacing:.3px;">DIRECTION GÉNÉRALE DE LA PROTECTION CIVILE</div>
-            <div style="font-size:12px;color:#555;">${state.meta.region}</div>
-            <div style="font-size:12px;color:#555;">${state.meta.province} — ${state.meta.site}</div>
-          </div>
-        </div>
-        <div style="text-align:right;">
-          <div style="font-weight:800;font-size:20px;color:${isSortie?'#e2703a':'#2e7d5b'};">${isSortie? 'BON DE SORTIE':"BON D'ENTRÉE"}</div>
-          <div style="font-family:monospace;font-size:14px;margin-top:2px;">N° ${d.number}</div>
-          <div style="font-size:12px;color:#555;margin-top:2px;">Kénitra, le ${fmtDate(d.date)}</div>
-        </div>
-      </div>
-
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:18px;font-size:13px;">
-        <div><strong>${isSortie? 'Destinataire / Unité':'Fournisseur / Société'} :</strong><br>${escapeHtml(d.party||'—')}</div>
-        <div><strong>Motif / Référence :</strong><br>${escapeHtml(d.motif||'—')}</div>
-      </div>
-
-      <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:18px;">
-        <thead>
-          <tr style="background:#152a4a;color:#fff;">
-            <th style="padding:8px 10px;text-align:left;">N°</th>
-            <th style="padding:8px 10px;text-align:left;">Désignation</th>
-            <th style="padding:8px 10px;text-align:right;">Quantité</th>
-            <th style="padding:8px 10px;text-align:left;">Unité</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${d.lines.map((l,idx)=>`
-            <tr style="border-bottom:1px solid #ddd;">
-              <td style="padding:7px 10px;">${idx+1}</td>
-              <td style="padding:7px 10px;">${escapeHtml(l.designation)}</td>
-              <td style="padding:7px 10px;text-align:right;font-weight:700;">${fmtNum(l.qty)}</td>
-              <td style="padding:7px 10px;">${escapeHtml(l.unite)}</td>
-            </tr>
-          `).join('')}
-        </tbody>
-        <tfoot>
-          <tr>
-            <td colspan="2" style="padding:8px 10px;text-align:right;font-weight:700;">Total</td>
-            <td style="padding:8px 10px;text-align:right;font-weight:800;">${fmtNum(totalQty)}</td>
-            <td></td>
-          </tr>
-        </tfoot>
-      </table>
-
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:50px;font-size:13px;">
-        <div>
-          <div style="border-top:1px solid #999;padding-top:6px;">Responsable du magasin${d.operator? ' : '+escapeHtml(d.operator):''}</div>
-        </div>
-        <div>
-          <div style="border-top:1px solid #999;padding-top:6px;">${isSortie? 'Signature du destinataire':'Signature du fournisseur'}</div>
-        </div>
-      </div>
-      <div style="margin-top:36px;font-size:10.5px;color:#999;text-align:center;">Document généré par l'application de gestion du magasin DGPC Kénitra — ${new Date().toLocaleString('fr-FR')}</div>
-    </div>
-  `;
-  document.getElementById('print-area').innerHTML = html;
-  setTimeout(()=>window.print(), 80);
-}
-
-/* ============================================================
-   IMPORT / EXPORT EXCEL
-   ============================================================ */
-function viewImportExport(){
-  return `
-    <div class="two-col">
-      <div class="card">
-        <div class="card-head"><div><h3>${ICONS.excel} Exporter vers Excel</h3><div class="desc">Télécharger l'état complet du magasin (stock + historique des bons)</div></div></div>
-        <div class="card-pad">
-          <p class="small text-muted">Le fichier exporté contient 3 feuilles : <strong>Fiche de stock</strong>, <strong>Bons de sortie</strong> et <strong>Bons d'entrée</strong>. Vous pouvez le sauvegarder comme copie de sauvegarde et le ré-importer plus tard pour reprendre exactement où vous en étiez.</p>
-          <button class="btn btn-primary" id="exportBtn" style="margin-top:6px;">${ICONS.excel} Télécharger le fichier Excel</button>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-head"><div><h3>${ICONS.upload} Importer depuis Excel</h3><div class="desc">Recharger une sauvegarde précédente</div></div></div>
-        <div class="card-pad">
-          <div id="dropZone" style="border:2px dashed #d7dce6;border-radius:10px;padding:30px 16px;text-align:center;color:var(--muted);">
-            ${ICONS.upload}
-            <div style="margin-top:8px;font-weight:600;color:var(--navy-800);">Glissez un fichier .xlsx ici</div>
-            <div class="small">ou</div>
-            <label class="btn btn-sm" style="margin-top:8px;display:inline-flex;">
-              Choisir un fichier
-              <input type="file" id="importFile" accept=".xlsx,.xls" style="display:none;">
-            </label>
-          </div>
-          <p class="small text-muted" style="margin-top:12px;">⚠️ L'import <strong>remplace</strong> la fiche de stock actuelle par le contenu du fichier (feuille "Fiche de stock"). Exportez d'abord si vous voulez garder une copie.</p>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function exportExcel(){
-  if(typeof XLSX === 'undefined'){
-    toast("Bibliothèque Excel indisponible — vérifiez la connexion internet", 'err');
-    return;
-  }
-  const wb = XLSX.utils.book_new();
-
-  // Feuille 1 : Fiche de stock
-  const stockRows = [['N° ARTICLE','CATÉGORIE','DÉSIGNATION DU MATÉRIEL','UNITÉ','QTÉ REÇUE','QTÉ SORTIE','QTÉ RESTANTE','SOCIÉTÉ','OBSERVATIONS']];
-  categories().forEach(cat=>{
-    state.items.filter(i=>i.category===cat).forEach(i=>{
-      stockRows.push([i.id, i.category, i.designation, i.unite, i.qteRecept, i.qteEnvoyee, restante(i), i.societe, i.observation]);
-    });
-  });
-  const ws1 = XLSX.utils.aoa_to_sheet(stockRows);
-  ws1['!cols'] = [{wch:10},{wch:22},{wch:42},{wch:8},{wch:10},{wch:10},{wch:12},{wch:20},{wch:50}];
-  XLSX.utils.book_append_sheet(wb, ws1, 'Fiche de stock');
-
-  // Feuille 2 : Bons de sortie
-  const sortieRows = [['N° BON','DATE','DESTINATAIRE','MOTIF / RÉFÉRENCE','RESPONSABLE','ARTICLE','QUANTITÉ','UNITÉ']];
-  state.documents.filter(d=>d.type==='SORTIE').forEach(d=>{
-    d.lines.forEach(l=> sortieRows.push([d.number, d.date, d.party, d.motif, d.operator, l.designation, l.qty, l.unite]));
-  });
-  const ws2 = XLSX.utils.aoa_to_sheet(sortieRows);
-  ws2['!cols'] = [{wch:14},{wch:12},{wch:24},{wch:28},{wch:20},{wch:36},{wch:10},{wch:8}];
-  XLSX.utils.book_append_sheet(wb, ws2, 'Bons de sortie');
-
-  // Feuille 3 : Bons d'entrée
-  const entreeRows = [['N° BON','DATE','FOURNISSEUR','RÉFÉRENCE','RESPONSABLE','ARTICLE','QUANTITÉ','UNITÉ']];
-  state.documents.filter(d=>d.type==='ENTREE').forEach(d=>{
-    d.lines.forEach(l=> entreeRows.push([d.number, d.date, d.party, d.motif, d.operator, l.designation, l.qty, l.unite]));
-  });
-  const ws3 = XLSX.utils.aoa_to_sheet(entreeRows);
-  ws3['!cols'] = [{wch:14},{wch:12},{wch:24},{wch:28},{wch:20},{wch:36},{wch:10},{wch:8}];
-  XLSX.utils.book_append_sheet(wb, ws3, "Bons d'entrée");
-
-  const stamp = new Date().toISOString().slice(0,10);
-  XLSX.writeFile(wb, `MAGASIN_DGPC_KENITRA_${stamp}.xlsx`);
-  toast('Export Excel téléchargé', 'ok');
-}
-
-function importExcel(file){
-  if(typeof XLSX === 'undefined'){
-    toast("Bibliothèque Excel indisponible — vérifiez la connexion internet", 'err');
-    return;
-  }
-  const reader = new FileReader();
-  reader.onload = (e) => {
-    try{
-      const wb = XLSX.read(new Uint8Array(e.target.result), { type:'array' });
-      const sheetName = wb.SheetNames.find(n => /fiche de stock/i.test(n)) || wb.SheetNames[0];
-      const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header:1, defval:'' });
-      const body = rows.slice(1).filter(r => r.length && (r[2]||r[1]));
-      const newItems = body.map((r,idx)=>({
-        id: Number(r[0]) || (idx+1),
-        category: String(r[1]||'DIVERS').trim(),
-        designation: String(r[2]||'').trim(),
-        unite: String(r[3]||'U').trim() || 'U',
-        qteRecept: Number(r[4])||0,
-        qteEnvoyee: Number(r[5])||0,
-        societe: String(r[7]||'').trim(),
-        observation: String(r[8]||'').trim(),
-      })).filter(i=>i.designation);
-      if(newItems.length===0){ toast("Aucune donnée exploitable trouvée dans ce fichier", 'err'); return; }
-      state.items = newItems;
-      toast(`${newItems.length} article(s) importé(s) depuis "${sheetName}"`, 'ok');
-      setView('stock');
-    }catch(err){
-      console.error(err);
-      toast("Échec de l'import — vérifiez le format du fichier", 'err');
-    }
-  };
-  reader.readAsArrayBuffer(file);
-}
-
-/* ============================================================
-   AFTER RENDER — event wiring per view
-   ============================================================ */
-function afterRender(){
-  if(state.view === 'dashboard') renderDashboardCharts();
-
-  if(state.view === 'stock'){
-    document.getElementById('stockSearch').addEventListener('input', (e)=>{
-      state.stockFilter.q = e.target.value;
-      document.querySelector('.table-wrap').innerHTML = renderStockTable();
-      wireStockRowButtons();
-    });
-    document.getElementById('stockCatFilter').addEventListener('change', (e)=>{
-      state.stockFilter.category = e.target.value;
-      document.querySelector('.table-wrap').innerHTML = renderStockTable();
-      wireStockRowButtons();
-    });
-    document.getElementById('exportQuickBtn').addEventListener('click', exportExcel);
-    document.getElementById('goAddArticle').addEventListener('click', ()=>setView('addarticle'));
-    wireStockRowButtons();
-  }
-
-  if(state.view === 'addarticle'){
-    document.getElementById('na-submit').addEventListener('click', submitAddArticle);
-    document.getElementById('na-reset').addEventListener('click', ()=>renderContent());
-  }
-
-  if(state.view === 'entree' || state.view === 'sortie'){
-    const type = state.view === 'entree' ? 'ENTREE' : 'SORTIE';
-    document.getElementById('mv-add-line').addEventListener('click', addCartLine);
-    document.getElementById('mv-submit')?.addEventListener('click', ()=>submitMovement(type));
-    document.querySelectorAll('[data-cart-del]').forEach(b=>{
-      b.addEventListener('click', ()=>{ state.cart.splice(Number(b.dataset.cartDel),1); renderContent(); });
-    });
-  }
-
-  if(state.view === 'historique'){
-    document.getElementById('hist-filter').addEventListener('change', (e)=>filterHistory(e.target.value));
-    wireHistoryPrintButtons();
-  }
-
-  if(state.view === 'importexport'){
-    document.getElementById('exportBtn').addEventListener('click', exportExcel);
-    const dz = document.getElementById('dropZone');
-    const fileInput = document.getElementById('importFile');
-    fileInput.addEventListener('change', (e)=>{ if(e.target.files[0]) importExcel(e.target.files[0]); });
-    dz.addEventListener('dragover', (e)=>{ e.preventDefault(); dz.style.borderColor='#e2703a'; });
-    dz.addEventListener('dragleave', ()=>{ dz.style.borderColor='#d7dce6'; });
-    dz.addEventListener('drop', (e)=>{
-      e.preventDefault(); dz.style.borderColor='#d7dce6';
-      if(e.dataTransfer.files[0]) importExcel(e.dataTransfer.files[0]);
-    });
-  }
-}
-
-function wireStockRowButtons(){
-  document.querySelectorAll('[data-edit]').forEach(b=>b.addEventListener('click', ()=>editArticleModal(Number(b.dataset.edit))));
-  document.querySelectorAll('[data-obs]').forEach(b=>b.addEventListener('click', ()=>obsModal(Number(b.dataset.obs))));
-  document.querySelectorAll('[data-del]').forEach(b=>b.addEventListener('click', ()=>deleteArticle(Number(b.dataset.del))));
 }
 
 /* ============================================================
@@ -1611,6 +961,226 @@ function movementFormCard(type){
 function viewEntree(){ return movementFormCard('ENTREE'); }
 function viewSortie(){ return movementFormCard('SORTIE'); }
 
+/* ============================================================
+   RÉDIGER UN BON DE SORTIE (workflow brouillon → signature → validation)
+   ============================================================ */
+function newDraft(){
+  return { editId:null, date: todayISO(), party:'', motif:'', operator:'', recipientName:'', cart:[] };
+}
+function currentDraft(){
+  if(!state.draft) state.draft = newDraft();
+  return state.draft;
+}
+function draftToDoc(d){
+  const lines = d.cart.map(l=>{
+    const it = state.items.find(i=>i.id===l.itemId);
+    return it ? { itemId:l.itemId, qty:l.qty, designation:it.designation, unite:it.unite, category:it.category } : null;
+  }).filter(Boolean);
+  return {
+    id: d.editId || 0, type:'SORTIE', status:'DRAFT', number: d.editId ? (state.documents.find(x=>x.id===d.editId)||{}).number : null,
+    date: d.date, party: d.party, motif: d.motif, operator: d.operator, recipientName: d.recipientName,
+    lines, createdAt: new Date().toISOString(),
+  };
+}
+
+function viewRedaction(){
+  const d = currentDraft();
+  return `
+    <div class="two-col">
+      <div class="card">
+        <div class="card-head">
+          <div><h3>${ICONS.pen} Bon de sortie — brouillon pour signature</h3>
+          <div class="desc">Ce bon n'impacte pas le stock tant qu'il n'est pas validé. Imprimez-le, faites-le signer, puis validez pour décompter le stock.</div></div>
+        </div>
+        <div class="card-pad">
+          <div class="form-grid">
+            <div class="field"><label>Date de sortie *</label><input type="date" id="rdDate" value="${d.date}"></div>
+            <div class="field"><label>Destination / Bénéficiaire *</label><input id="rdParty" placeholder="Ex : Région Fès-Meknès" value="${escapeHtml(d.party)}"></div>
+            <div class="field full"><label>Motif / Référence (message, ordre...)</label><input id="rdMotif" placeholder="Ex : MSG 706 du 30/01/2025" value="${escapeHtml(d.motif)}"></div>
+            <div class="field"><label>Nom du magasinier</label><input id="rdOperator" placeholder="Nom, grade" value="${escapeHtml(d.operator)}"></div>
+            <div class="field"><label>Nom du destinataire</label><input id="rdRecipient" placeholder="Nom, grade" value="${escapeHtml(d.recipientName)}"></div>
+          </div>
+          <div class="divider"></div>
+          <div class="field full" style="margin-bottom:12px;">
+            <label>Ajouter un article à sortir</label>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <select id="rdItemSelect" style="flex:2;min-width:220px;border:1px solid #d7dce6;border-radius:8px;padding:9px 12px;">
+                ${itemOptions()}
+              </select>
+              <input id="rdItemQty" type="number" min="1" step="1" value="1" style="width:100px;border:1px solid #d7dce6;border-radius:8px;padding:9px 12px;">
+              <button class="btn btn-navy" id="rdAddLine">${ICONS.add} Ajouter la ligne</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Article</th><th class="num">Stock dispo</th><th class="num">Quantité</th><th></th></tr></thead>
+              <tbody id="rdCartBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-foot" style="border-top:1px solid var(--line);">
+          <button class="btn" id="rdClearForm">${d.editId ? 'Annuler la modification' : 'Vider le formulaire'}</button>
+          <button class="btn" id="rdPrint">${ICONS.print} Imprimer pour signature</button>
+          <button class="btn btn-navy" id="rdSaveDraft">${ICONS.pen} Enregistrer le brouillon</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h3>Aperçu en direct</h3><div class="desc">Ce que verra le destinataire à la signature</div></div></div>
+        <div class="card-pad" style="background:#eef0f5;">
+          <div style="background:#fff;border-radius:8px;padding:20px;box-shadow:var(--shadow);transform:scale(.86);transform-origin:top center;">
+            <div id="rdPreview"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderRedactionCart(){
+  const d = currentDraft();
+  const body = document.getElementById('rdCartBody');
+  if(body){
+    if(d.cart.length===0){
+      body.innerHTML = `<tr><td colspan="4"><div class="empty" style="padding:24px;"><div class="small">Aucune ligne ajoutée pour le moment.</div></div></td></tr>`;
+    } else {
+      body.innerHTML = d.cart.map((line, idx) => {
+        const it = state.items.find(i=>i.id===line.itemId);
+        const dispo = it ? restante(it) : 0;
+        const invalid = line.qty > dispo;
+        return `
+          <tr>
+            <td>${it ? escapeHtml(it.designation) : '—'}<div class="small text-muted">${it?escapeHtml(it.category):''}</div></td>
+            <td class="num mono">${it?fmtNum(dispo):'—'} ${it?escapeHtml(it.unite):''}</td>
+            <td class="num mono" style="${invalid?'color:var(--red-600);font-weight:700;':''}">${fmtNum(line.qty)}</td>
+            <td><button class="btn btn-sm btn-icon btn-danger" data-rdrmline="${idx}">${ICONS.trash}</button></td>
+          </tr>
+        `;
+      }).join('');
+      body.querySelectorAll('[data-rdrmline]').forEach(b=>b.addEventListener('click', ()=>{
+        d.cart.splice(Number(b.dataset.rdrmline),1);
+        renderRedactionCart();
+        renderRedactionPreview();
+      }));
+    }
+  }
+}
+
+function renderRedactionPreview(){
+  const el = document.getElementById('rdPreview');
+  if(!el) return;
+  el.innerHTML = generateBonHTML(draftToDoc(currentDraft()));
+}
+
+function syncDraftFromForm(){
+  const d = currentDraft();
+  d.date = document.getElementById('rdDate').value || todayISO();
+  d.party = document.getElementById('rdParty').value;
+  d.motif = document.getElementById('rdMotif').value;
+  d.operator = document.getElementById('rdOperator').value;
+  d.recipientName = document.getElementById('rdRecipient').value;
+}
+
+function bindRedactionForm(){
+  if(!document.getElementById('rdAddLine')) return;
+  const d = currentDraft();
+  renderRedactionCart();
+  renderRedactionPreview();
+
+  ['rdDate','rdParty','rdMotif','rdOperator','rdRecipient'].forEach(id=>{
+    document.getElementById(id).addEventListener('input', ()=>{ syncDraftFromForm(); renderRedactionPreview(); });
+  });
+
+  document.getElementById('rdAddLine').addEventListener('click', ()=>{
+    const itemId = Number(document.getElementById('rdItemSelect').value);
+    const qty = Math.max(1, Number(document.getElementById('rdItemQty').value)||1);
+    if(!itemId){ toast('Choisissez un article', 'err'); return; }
+    const existing = d.cart.find(l=>l.itemId===itemId);
+    if(existing) existing.qty += qty; else d.cart.push({ itemId, qty });
+    document.getElementById('rdItemQty').value = 1;
+    renderRedactionCart();
+    renderRedactionPreview();
+  });
+
+  document.getElementById('rdClearForm').addEventListener('click', ()=>{
+    state.draft = newDraft();
+    renderContent();
+  });
+
+  document.getElementById('rdPrint').addEventListener('click', ()=>{
+    syncDraftFromForm();
+    printDocument(draftToDoc(d));
+  });
+
+  document.getElementById('rdSaveDraft').addEventListener('click', ()=>{
+    syncDraftFromForm();
+    if(d.cart.length===0){ toast('Ajoutez au moins une ligne', 'err'); return; }
+    if(!d.party){ toast('Indiquez la destination', 'err'); return; }
+    const lines = d.cart.map(l=>{
+      const it = state.items.find(i=>i.id===l.itemId);
+      return { itemId:l.itemId, qty:l.qty, designation:it.designation, unite:it.unite, category:it.category };
+    });
+    if(d.editId){
+      const existingDoc = state.documents.find(x=>x.id===d.editId);
+      Object.assign(existingDoc, { date:d.date, party:d.party, motif:d.motif, operator:d.operator, recipientName:d.recipientName, lines });
+      toast('Brouillon mis à jour', 'ok');
+    } else {
+      const doc = { id: Date.now(), type:'SORTIE', status:'DRAFT', number:null, date:d.date, party:d.party, motif:d.motif, operator:d.operator, recipientName:d.recipientName, lines, createdAt: new Date().toISOString() };
+      state.documents.push(doc);
+      toast('Brouillon enregistré — à valider une fois signé', 'ok');
+    }
+    state.draft = newDraft();
+    setView('historique');
+  });
+}
+
+function loadDraftForEdit(docId){
+  const doc = state.documents.find(x=>x.id===docId);
+  if(!doc || doc.status!=='DRAFT') return;
+  state.draft = {
+    editId: doc.id, date: doc.date, party: doc.party||'', motif: doc.motif||'',
+    operator: doc.operator||'', recipientName: doc.recipientName||'',
+    cart: doc.lines.map(l=>({ itemId:l.itemId, qty:l.qty })),
+  };
+  setView('redaction');
+}
+
+function validateDraft(docId){
+  const doc = state.documents.find(x=>x.id===docId);
+  if(!doc || doc.status!=='DRAFT') return;
+  for(const l of doc.lines){
+    const it = state.items.find(i=>i.id===l.itemId);
+    if(!it || l.qty > restante(it)){
+      toast(`Stock insuffisant pour "${it?it.designation:''}" — impossible de valider`, 'err');
+      return;
+    }
+  }
+  doc.lines.forEach(l=>{
+    const it = state.items.find(i=>i.id===l.itemId);
+    it.qteEnvoyee += l.qty;
+  });
+  doc.status = 'FINAL';
+  doc.number = docNumber('SORTIE');
+  doc.validatedAt = new Date().toISOString();
+  toast(`Bon ${doc.number} validé — stock décompté`, 'ok');
+  renderContent();
+}
+
+function deleteDraft(docId){
+  const doc = state.documents.find(x=>x.id===docId);
+  if(!doc || doc.status!=='DRAFT') return;
+  openModal(`
+    <div class="modal-head"><h3>Supprimer ce brouillon ?</h3><button class="close-x" onclick="closeModal()">${ICONS.close}</button></div>
+    <div class="modal-body"><p>Ce brouillon de bon de sortie sera définitivement supprimé. Le stock n'a pas encore été impacté.</p></div>
+    <div class="modal-foot"><button class="btn" onclick="closeModal()">Annuler</button><button class="btn btn-danger" id="btnConfirmDelDraft">Supprimer</button></div>
+  `);
+  document.getElementById('btnConfirmDelDraft').addEventListener('click', ()=>{
+    state.documents = state.documents.filter(x=>x.id!==docId);
+    closeModal();
+    toast('Brouillon supprimé', 'ok');
+    renderContent();
+  });
+}
+
 function renderCart(type){
   const body = document.getElementById('cartBody');
   if(!body) return;
@@ -1678,7 +1248,7 @@ function bindMovementForm(type){
       const it = state.items.find(i=>i.id===l.itemId);
       if(type==='SORTIE') it.qteEnvoyee += l.qty; else it.qteRecept += l.qty;
     });
-    const doc = { id: Date.now(), type, number: docNumber(type), date, party, motif, operator, lines, createdAt: new Date().toISOString() };
+    const doc = { id: Date.now(), type, status:'FINAL', number: docNumber(type), date, party, motif, operator, recipientName:'', lines, createdAt: new Date().toISOString() };
     state.documents.push(doc);
     state.cart = [];
     toast(`${type==='SORTIE'?'Bon de sortie':'Bon d\'entrée'} ${doc.number} enregistré`, 'ok');
@@ -1701,11 +1271,13 @@ function viewHistorique(){
       </select>
       <input id="histDateFrom" type="date" style="border:1px solid #d7dce6;border-radius:8px;padding:9px 12px;font-size:13.5px;" title="Du">
       <input id="histDateTo" type="date" style="border:1px solid #d7dce6;border-radius:8px;padding:9px 12px;font-size:13.5px;" title="Au">
+      <div style="flex:1;"></div>
+      <button class="btn btn-navy" id="btnGoRedaction">${ICONS.pen} Rédiger un bon de sortie</button>
     </div>
     <div class="card">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>N° Bon</th><th>Type</th><th>Date</th><th>Partie</th><th>Motif / Réf.</th><th class="num">Articles</th><th></th></tr></thead>
+          <thead><tr><th>N° Bon</th><th>Type</th><th>Statut</th><th>Date</th><th>Partie</th><th>Motif / Réf.</th><th class="num">Articles</th><th></th></tr></thead>
           <tbody id="histTbody"></tbody>
         </table>
       </div>
@@ -1726,35 +1298,53 @@ function renderHistTable(){
   docs.sort((a,b)=>new Date(b.date)-new Date(a.date) || b.id-a.id);
 
   if(docs.length===0){
-    tbody.innerHTML = `<tr><td colspan="7"><div class="empty"><div class="t">Aucun bon</div><div class="small">Créez une entrée ou une sortie pour la voir apparaître ici.</div></div></td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8"><div class="empty"><div class="t">Aucun bon</div><div class="small">Créez une entrée ou une sortie pour la voir apparaître ici.</div></div></td></tr>`;
     return;
   }
-  tbody.innerHTML = docs.map(d=>`
+  tbody.innerHTML = docs.map(d=>{
+    const isDraft = d.status === 'DRAFT';
+    return `
     <tr>
-      <td class="mono" style="font-weight:700;">${d.number}</td>
+      <td class="mono" style="font-weight:700;">${isDraft ? '—' : d.number}</td>
       <td>${d.type==='SORTIE'?'<span class="pill pill-low">Sortie</span>':'<span class="pill pill-ok">Entrée</span>'}</td>
+      <td>${isDraft ? '<span class="pill" style="background:var(--navy-100);color:var(--navy-800);">Brouillon</span>' : '<span class="pill pill-ok">'+ICONS.check+' Validé</span>'}</td>
       <td>${fmtDate(d.date)}</td>
       <td>${escapeHtml(d.party||'—')}</td>
       <td class="small">${escapeHtml(d.motif||'—')}</td>
       <td class="num">${d.lines.length}</td>
-      <td><button class="btn btn-sm" data-print="${d.id}">${ICONS.print} Imprimer</button></td>
+      <td>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-sm" data-print="${d.id}">${ICONS.print} Imprimer</button>
+          ${isDraft ? `
+            <button class="btn btn-sm" data-editdraft="${d.id}">${ICONS.edit} Modifier</button>
+            <button class="btn btn-sm btn-primary" data-validate="${d.id}">${ICONS.check} Valider</button>
+            <button class="btn btn-sm btn-danger" data-deldraft="${d.id}">${ICONS.trash}</button>
+          ` : ''}
+        </div>
+      </td>
     </tr>
-  `).join('');
+  `;}).join('');
   tbody.querySelectorAll('[data-print]').forEach(b=>b.addEventListener('click', ()=>{
     const doc = state.documents.find(d=>d.id===Number(b.dataset.print));
     if(doc) printDocument(doc);
   }));
+  tbody.querySelectorAll('[data-editdraft]').forEach(b=>b.addEventListener('click', ()=>loadDraftForEdit(Number(b.dataset.editdraft))));
+  tbody.querySelectorAll('[data-validate]').forEach(b=>b.addEventListener('click', ()=>validateDraft(Number(b.dataset.validate))));
+  tbody.querySelectorAll('[data-deldraft]').forEach(b=>b.addEventListener('click', ()=>deleteDraft(Number(b.dataset.deldraft))));
 }
 
 /* ============================================================
    IMPRESSION DU BON
    ============================================================ */
-function printDocument(doc){
+function generateBonHTML(doc){
   const isS = doc.type==='SORTIE';
+  const isDraft = doc.status === 'DRAFT';
   const total = doc.lines.reduce((s,l)=>s+l.qty,0);
-  const html = `
-    <div style="font-family:'Inter',sans-serif;color:#1b2430;max-width:760px;margin:0 auto;">
-      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #152a4a;padding-bottom:14px;margin-bottom:18px;">
+  const numberLabel = isDraft ? 'BROUILLON — N° à attribuer' : doc.number;
+  return `
+    <div style="font-family:'Inter',sans-serif;color:#1b2430;max-width:760px;margin:0 auto;position:relative;">
+      ${isDraft ? `<div style="position:absolute;top:40%;left:50%;transform:translate(-50%,-50%) rotate(-18deg);font-family:'Barlow Semi Condensed',sans-serif;font-size:64px;font-weight:800;color:rgba(193,68,60,.12);letter-spacing:4px;pointer-events:none;z-index:0;">BROUILLON</div>` : ''}
+      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #152a4a;padding-bottom:14px;margin-bottom:18px;position:relative;z-index:1;">
         <div style="display:flex;align-items:center;gap:12px;">
           ${logoSVG()}
           <div>
@@ -1764,19 +1354,19 @@ function printDocument(doc){
         </div>
         <div style="text-align:right;">
           <div style="font-family:'Barlow Semi Condensed',sans-serif;font-size:18px;font-weight:800;color:${isS?'#c1443c':'#2e7d5b'};">
-            BON D${isS?'E SORTIE':'\'ENTRÉE'}
+            BON D${isS?'E SORTIE':'\'ENTRÉE'}${isDraft?' (BROUILLON)':''}
           </div>
-          <div style="font-family:'JetBrains Mono',monospace;font-size:13px;font-weight:700;">${doc.number}</div>
+          <div style="font-family:'JetBrains Mono',monospace;font-size:13px;font-weight:700;">${numberLabel}</div>
           <div style="font-size:11.5px;color:#6b7686;">Date : ${fmtDate(doc.date)}</div>
         </div>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:16px;font-size:13px;">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:16px;font-size:13px;position:relative;z-index:1;">
         <div><strong>${isS?'Destination / Bénéficiaire':'Société / Fournisseur'} :</strong><br>${escapeHtml(doc.party||'—')}</div>
         <div><strong>Motif / Référence :</strong><br>${escapeHtml(doc.motif||'—')}</div>
-        <div><strong>Responsable / Signataire :</strong><br>${escapeHtml(doc.operator||'—')}</div>
-        <div><strong>Émis le :</strong><br>${fmtDate(doc.createdAt)}</div>
+        <div><strong>Nom du destinataire :</strong><br>${escapeHtml(doc.recipientName||'—')}</div>
+        <div><strong>Nom du magasinier :</strong><br>${escapeHtml(doc.operator||'—')}</div>
       </div>
-      <table style="width:100%;border-collapse:collapse;font-size:12.5px;margin-bottom:20px;">
+      <table style="width:100%;border-collapse:collapse;font-size:12.5px;margin-bottom:20px;position:relative;z-index:1;">
         <thead>
           <tr style="background:#152a4a;color:#fff;">
             <th style="padding:8px 10px;text-align:left;">N°</th>
@@ -1787,7 +1377,7 @@ function printDocument(doc){
           </tr>
         </thead>
         <tbody>
-          ${doc.lines.map((l,idx)=>`
+          ${doc.lines.length ? doc.lines.map((l,idx)=>`
             <tr style="border-bottom:1px solid #e2e6ee;">
               <td style="padding:7px 10px;">${idx+1}</td>
               <td style="padding:7px 10px;">${escapeHtml(l.designation)}</td>
@@ -1795,23 +1385,26 @@ function printDocument(doc){
               <td style="padding:7px 10px;text-align:right;">${escapeHtml(l.unite)}</td>
               <td style="padding:7px 10px;text-align:right;font-weight:700;">${fmtNum(l.qty)}</td>
             </tr>
-          `).join('')}
+          `).join('') : `<tr><td colspan="5" style="padding:14px;text-align:center;color:#6b7686;">Aucune ligne ajoutée</td></tr>`}
         </tbody>
         <tfoot>
           <tr><td colspan="4" style="padding:8px 10px;text-align:right;font-weight:700;">Total articles</td><td style="padding:8px 10px;text-align:right;font-weight:800;">${fmtNum(total)}</td></tr>
         </tfoot>
       </table>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:60px;font-size:12.5px;">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:60px;font-size:12.5px;position:relative;z-index:1;">
         <div style="text-align:center;">
-          <div style="border-top:1px solid #1b2430;padding-top:6px;">Signature du magasinier</div>
+          <div style="border-top:1px solid #1b2430;padding-top:6px;">Signature du magasinier${doc.operator?` (${escapeHtml(doc.operator)})`:''}</div>
         </div>
         <div style="text-align:center;">
-          <div style="border-top:1px solid #1b2430;padding-top:6px;">Signature du ${isS?'destinataire':'fournisseur'}</div>
+          <div style="border-top:1px solid #1b2430;padding-top:6px;">Signature du ${isS?'destinataire':'fournisseur'}${doc.recipientName?` (${escapeHtml(doc.recipientName)})`:''}</div>
         </div>
       </div>
     </div>
   `;
-  document.getElementById('print-area').innerHTML = html;
+}
+
+function printDocument(doc){
+  document.getElementById('print-area').innerHTML = generateBonHTML(doc);
   setTimeout(()=>window.print(), 60);
 }
 
@@ -1945,11 +1538,15 @@ function afterRender(){
   if(state.view === 'sortie'){
     bindMovementForm('SORTIE');
   }
+  if(state.view === 'redaction'){
+    bindRedactionForm();
+  }
   if(state.view === 'historique'){
     renderHistTable();
     document.getElementById('histTypeFilter').addEventListener('change', renderHistTable);
     document.getElementById('histDateFrom').addEventListener('change', renderHistTable);
     document.getElementById('histDateTo').addEventListener('change', renderHistTable);
+    document.getElementById('btnGoRedaction').addEventListener('click', ()=>setView('redaction'));
   }
   if(state.view === 'importexport'){
     document.getElementById('btnExportFull').addEventListener('click', exportToExcel);
